@@ -3,6 +3,7 @@ import json
 import math
 from functools import lru_cache
 from importlib.resources import files
+from zipfile import ZipFile
 
 
 @lru_cache(maxsize=1)
@@ -46,3 +47,21 @@ def map_view(data, boundaries):
     center = {"lat": math.degrees(2 * math.atan(math.exp((mercator_y(north) + mercator_y(south)) / 2)) - math.pi / 2),
               "lon": ((west + east) / 2 + 180) % 360 - 180}
     return center, zoom
+
+
+@lru_cache(maxsize=32)
+def _zip_prefix(prefix):
+    with files("ziptrend").joinpath("assets/zcta2020.zip").open("rb") as stream, ZipFile(stream) as archive:
+        try:
+            return json.loads(archive.read(prefix))
+        except KeyError:
+            return {}
+
+
+def zip_boundaries(zipcodes):
+    features = []
+    for zipcode in sorted(set(zipcodes)):
+        geometry = _zip_prefix(zipcode[:3]).get(zipcode)
+        if geometry:
+            features.append({"type": "Feature", "id": zipcode, "properties": {}, "geometry": geometry})
+    return {"type": "FeatureCollection", "features": features}

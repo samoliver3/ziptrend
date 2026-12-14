@@ -1,9 +1,13 @@
 """Streamlit entry point, also installed with the package."""
 import hashlib
+import sqlite3
+from datetime import date, datetime
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 from ziptrend.data import read_data, prepare_data, locate, trends, time_bins, period_snapshot
+from ziptrend.views import saved_views, save_view
+from ziptrend.geography import zip_boundaries
 from ziptrend.demo import demo_data
 from ziptrend.charts import map_chart, COLORS
 from ziptrend.selection import parse_zip_list
@@ -26,7 +30,7 @@ h1 {letter-spacing: -1.5px;}
     background:color-mix(in srgb, currentColor 25%, transparent) !important;
 }
 </style>""", unsafe_allow_html=True)
-st.caption("ZIPTREND  /  U.S. DATA EXPLORER")
+st.title("ZIPtrend")
 st.write("Explore where values concentrate and how they change over time.")
 
 
@@ -80,6 +84,23 @@ with st.sidebar:
             if uploaded.name.lower().endswith((".txt", ".csv")):
                 delimiter = {"Auto": None, "Comma": ",", "Tab": "\t", "Semicolon": ";", "Pipe": "|"}[st.selectbox("Delimiter", ["Auto", "Comma", "Tab", "Semicolon", "Pipe"])]
             raw = read_data(uploaded, sheet_name=sheet, delimiter=delimiter)
+            source_key += f"_{sheet}_{delimiter}_{uploaded.name.rpartition('.')[2].lower()}"
+        if lookup_file:
+            source_key += "_" + hashlib.sha256(lookup_file.getvalue()).hexdigest()[:12]
+        try:
+            presets = saved_views(source_key)
+        except (OSError, sqlite3.Error) as exc:
+            presets = None
+            st.warning(f"Saved views unavailable: {exc}")
+        view_panel = st.expander("Saved views", expanded=bool(presets))
+        restored = {}
+        with view_panel:
+            if presets:
+                chosen = st.selectbox("Saved view", list(presets), key=f"preset_{source_key}")
+                if st.button("Load view"):
+                    restored = presets[chosen]
+                    st.session_state.update(restored["controls"])
+            save_area = st.container()
         columns = list(raw.columns)
         if len(columns) < 3:
             st.error("Provide at least a ZIP, date, and numeric value column.")
@@ -87,8 +108,8 @@ with st.sidebar:
         zip_col = st.selectbox("ZIP column", columns, index=guess(columns, {"zip", "zipcode", "zip_code", "postal_code"}), key=f"zip_{source_key}")
         date_col = st.selectbox("Date column", columns, index=guess(columns, {"date", "month", "year"}), key=f"date_{source_key}")
         val_col = st.selectbox("Measure", columns, index=guess(columns, {"population", "value", "count"}), key=f"value_{source_key}")
-        date_format = st.text_input("Date format (optional)", placeholder="%m/%d/%Y", help="Use %Y for years. ISO YYYY-MM-DD is recommended; otherwise automatic parsing uses month-first dates.")
-        duplicates = st.selectbox("Repeated ZIP/date rows", ["error", "sum", "mean", "last"])
+        date_format = st.text_input("Date format (optional)", key=f"format_{source_key}", placeholder="%m/%d/%Y", help="Use %Y for years. ISO YYYY-MM-DD is recommended; otherwise automatic parsing uses month-first dates.")
+        duplicates = st.selectbox("Repeated ZIP/date rows", ["error", "sum", "mean", "last"], key=f"duplicates_{source_key}")
         data = prepare_data(raw, zip_column=zip_col, date_column=date_col, value_column=val_col,
                             date_format=date_format or None, duplicate=duplicates)
         if lookup_file:
@@ -106,13 +127,13 @@ with st.sidebar:
     st.header("Explore")
     states = st.multiselect("States · empty means all", sorted(data.state.dropna().unique()), key=f"states_{source_key}")
     regional = data[data.state.isin(states)] if states else data
-    zip_mode = st.selectbox("ZIP filter", ["Include selected ZIPs", "Exclude selected ZIPs"])
+    zip_mode = st.selectbox("ZIP filter", ["Include selected ZIPs", "Exclude selected ZIPs"], key=f"zip_mode_{source_key}")
     zips = zip_picker("ZIP codes · empty means all", sorted(regional.zip.unique()), f"zips_{source_key}")
     if zips:
         matches = regional.zip.isin(zips)
         regional = regional[matches if zip_mode == "Include selected ZIPs" else ~matches]
-    frequency = st.selectbox("Time interval", ["month", "year", "day"])
-    method = st.selectbox("Aggregation", ["latest", "mean", "sum"], help="Aggregate observations per ZIP within each time interval. Latest is suitable for population snapshots; sum for additive observations such as transactions.")
+    frequency = st.selectbox("Time interval", ["month", "year", "day"], key=f"frequency_{source_key}")
+    method = st.selectbox("Aggregation", ["latest", "mean", "sum"], key=f"method_{source_key}", help="Aggregate observations per ZIP within each time interval. Latest is suitable for population snapshots; sum for additive observations such as transactions.")
     st.caption("State totals represent only ZIPs in your data. Missing periods are not filled.")
 
 if regional.empty:
@@ -120,23 +141,26 @@ if regional.empty:
     st.stop()
 unknown = regional.loc[regional[["latitude", "longitude", "state"]].isna().any(axis=1), "zip"].unique()
 if len(unknown):
-    st.warning(f"{len(unknown)} ZIP(s) lack complete geography: {', '.join(unknown[:15])}. They remain in ZIP trends and exports; missing coordinates cannot appear on the map.")
+    st.warning(f"{len(unknown)} ZIP(s) lack complete geography: {', '.join(unknown[:15])}. They remain in ZIP trends and exports; marker placement requires coordinates.")
 
 dates = sorted(regional.date.dt.date.unique())
 window = (dates[0], dates[-1])
 with st.sidebar.expander("Optional date-range filter"):
-    limit_dates = st.checkbox("Limit date range", value=False)
+    limit_dates = st.checkbox("Limit date range", key=f"limited_{source_key}", value=False)
     if limit_dates and len(dates) > 1:
+        range_key = f"range_{source_key}_{','.join(states)}_{','.join(zips)}_{zip_mode}"
+        if restored:
+            st.session_state[range_key] = tuple(date.fromisoformat(d) for d in restored["window"])
         window = st.select_slider("Date range", options=dates, value=window,
-                                  key=f"range_{source_key}_{','.join(states)}_{','.join(zips)}_{zip_mode}")
+                                  key=range_key)
     st.caption("Limits the timeline, trend charts, and exports. Use the slider below the map to step through time.")
 filtered = regional[regional.date.dt.date.between(*window)]
 series = trends(filtered, frequency, method)
 
 map_tab, trends_tab, table_tab = st.tabs(["Geography", "Trends & comparison", "Data & export"])
 with map_tab:
-    mode = st.radio("Map style", ["ZIP markers", "Concentration heatmap"], horizontal=True)
-    fixed_scale = st.checkbox("Keep color scale fixed over time", value=False,
+    mode = st.radio("Map style", ["ZIP markers", "ZIP area heatmap"], key=f"style_{source_key}", horizontal=True)
+    fixed_scale = st.checkbox("Keep color scale fixed over time", key=f"fixed_{source_key}", value=False,
                               help="Off: rescale to the current filtered interval. On: use all intervals within the current state/ZIP filters for easier time comparisons.")
     summary_area = st.container()
     map_area = st.container()
@@ -144,6 +168,8 @@ with map_tab:
     timeline_key = "timeline_" + hashlib.sha256(str((source_key, frequency, window, states, zips, zip_mode)).encode()).hexdigest()[:16]
     period_label = lambda value: value.strftime({"month": "%B %Y", "year": "%Y", "day": "%b %d, %Y"}[frequency])
     if len(periods) > 1:
+        if restored:
+            st.session_state[timeline_key] = datetime.fromisoformat(restored["period"])
         period = st.select_slider("Map timeline", options=periods, value=periods[-1],
                                   format_func=period_label, key=timeline_key,
                                   help=f"Each step shows one {frequency}. Empty intervals remain visible; missing observations are never carried forward.")
@@ -152,7 +178,10 @@ with map_tab:
         st.caption(f"Map timeline: {period_label(period)} — only one interval available.")
     snapshot = period_snapshot(filtered, period, frequency, method)
     with summary_area:
-        st.subheader(f"{' · '.join(states) if states else 'United States'} · {period_label(period)}")
+        region_label = " · ".join(states) or "United States"
+        if zips and zip_mode == "Include selected ZIPs" and len(zips) <= 3:
+            region_label = ", ".join(zips)
+        st.subheader(f"{region_label} · {period_label(period)}")
         metrics = st.columns(3)
         metrics[0].metric("ZIPs in this interval", f"{snapshot.zip.nunique():,}")
         metrics[1].metric(f"{val_col} · sum across ZIPs", f"{snapshot.value.sum():,.0f}" if not snapshot.empty else "No data")
@@ -169,24 +198,31 @@ with map_tab:
         st.session_state[focus_key] = list(dict.fromkeys(st.session_state.get(focus_key, []) + selected))
 
     with map_area:
-        render_mode = mode
+        areas = None
+        if mode == "ZIP area heatmap":
+            areas = zip_boundaries(filtered.zip.unique())
+            available = {feature["id"] for feature in areas["features"]}
+            missing = sorted(set(snapshot.zip) - available)
+            if missing:
+                st.info(f"{len(missing)} ZIP(s) have no Census area to fill: " + ", ".join(missing[:15]) +
+                        ". Their observations remain in totals, trends, and exports.")
+            mapped = snapshot[snapshot.zip.isin(available)]
+        else:
+            available = filtered.dropna(subset=["latitude", "longitude"]).zip
         if snapshot.empty:
             st.info("No observations in this interval. Move the timeline to another interval.")
-        elif mapped.empty:
+        elif mapped.empty and areas is None:
             st.info("No coordinates available in this interval. Trends remain available.")
-        if mode == "Concentration heatmap" and (mapped.value < 0).any():
-            st.info("This interval contains negative values; showing ZIP markers instead of a concentration heatmap.")
-            render_mode = "ZIP markers"
-        scale_values = series[series.zip.isin(filtered.dropna(subset=["latitude", "longitude"]).zip)].value if fixed_scale else mapped.value
+        scale_values = series[series.zip.isin(available)].value if fixed_scale else mapped.value
         limits = (float(scale_values.min()), float(scale_values.max())) if not scale_values.empty else None
         if limits and limits[0] == limits[1]:
             padding = abs(limits[0]) * 0.05 or 1
             limits = (limits[0] - padding, limits[1] + padding)
-        fig = map_chart(mapped, render_mode, limits, states=states, view_data=filtered)
+        fig = map_chart(mapped, mode, limits, states=states, view_data=filtered, areas=areas)
         st.plotly_chart(fig, width="stretch", on_select=add_map_selection if mode == "ZIP markers" else "ignore",
                         selection_mode="points", key=map_key)
-    st.caption("Colors use only the current state/ZIP filters" + (" across all timeline intervals." if fixed_scale else " and the displayed interval; the scale can change as you slide.") + " Heatmap intensity blends nearby values and varies with zoom; it is not population per unit area. Empty intervals show no values.")
-    st.caption("State outlines: U.S. Census Bureau, 2024 (generalized). ZIP boundaries are not included. Basemap © OpenStreetMap contributors © CARTO. ZIP centroids: GeoNames via pgeocode (CC BY 4.0).")
+    st.caption("Colors use only the current state/ZIP filters" + (" across all timeline intervals." if fixed_scale else " and the displayed interval; the scale can change as you slide.") + " Each filled ZIP area shows its aggregated value. Empty intervals show no values.")
+    st.caption("State outlines: U.S. Census Bureau, 2024 (generalized). ZIP areas: U.S. Census Bureau, 2020 ZCTAs. Basemap © OpenStreetMap contributors © CARTO. ZIP centroids: GeoNames via pgeocode (CC BY 4.0).")
     st.subheader("Inspect ZIP codes")
     st.caption("Search or paste ZIPs to compare their histories. Clicking map markers adds ZIPs here. This selection affects only the comparison below; use the sidebar ZIP filter to filter the whole dashboard.")
     focus = zip_picker("Inspect ZIP codes", options, focus_key)
@@ -197,7 +233,7 @@ with map_tab:
         st.info("Select ZIP codes above or click map markers to compare their trends.")
 
 with trends_tab:
-    group = st.radio("Compare", ["zip", "state"], horizontal=True)
+    group = st.radio("Compare", ["zip", "state"], key=f"group_{source_key}", horizontal=True)
     lines = trends(filtered, frequency, method, group)
     st.plotly_chart(px.line(lines, x="period", y="value", color=group, markers=True,
                             labels={"value": str(val_col), "period": "Date"}), width="stretch")
@@ -210,3 +246,23 @@ with table_tab:
     st.download_button("Export filtered observations", filtered.to_csv(index=False), "ziptrend_observations.csv", "text/csv")
     st.download_button("Export displayed map interval", snapshot.to_csv(index=False), f"ziptrend_{period:%Y-%m-%d}.csv", "text/csv")
 
+
+if presets is not None:
+    with save_area:
+        default_name = " + ".join(sorted(states)) or "All states"
+        with st.form(f"save_{source_key}"):
+            custom_name = st.text_input("View name", placeholder=default_name, key=f"name_{source_key}")
+            submit = st.form_submit_button("Save view", help="Saving an existing name updates that view.")
+        if submit:
+            name = custom_name.strip() or default_name
+            controls = {f"{key}_{source_key}": st.session_state[f"{key}_{source_key}"] for key in
+                        ("zip", "date", "value", "format", "duplicates", "states", "zip_mode", "zips",
+                         "frequency", "method", "limited", "style", "fixed", "inspect", "group")}
+            try:
+                save_view(source_key, name, {"controls": controls, "window": [d.isoformat() for d in window],
+                                             "period": period.isoformat()})
+            except (OSError, sqlite3.Error) as exc:
+                st.error(f"Could not save view: {exc}")
+            else:
+                st.toast(f"Saved view · {name}")
+                st.rerun()

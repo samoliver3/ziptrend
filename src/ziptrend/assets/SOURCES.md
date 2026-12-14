@@ -10,3 +10,11 @@ cartographic outlines for visualization, not legal or survey boundaries.
 Coordinates are NAD83 geographic coordinates, displayed on the web basemap as
 longitude/latitude; datum differences are negligible at this display scale.
 U.S. federal government geographic data; attribution: U.S. Census Bureau.
+
+## ZIP Code Tabulation Areas
+
+The heatmap uses the nationwide 2020 Census cartographic boundary file at
+1:500,000 scale. All 33,791 polygon and multipolygon records are indexed by
+five-digit ZCTA code in the bundled archive. The conversion preserves rings
+and rounds coordinates to five decimal places. Rebuild with
+`tools/convert_zctas.py` using the [Census shapefile](https://www2.census.gov/geo/tiger/GENZ2020/shp/cb_2020_us_zcta520_500k.zip).

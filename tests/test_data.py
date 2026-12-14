@@ -66,6 +66,16 @@ def test_charts_and_demo():
     raw, lookup = demo_data()
     data = locate(prepare_data(raw, zip_column="zip", date_column="date", value_column="population"), lookup)
     snapshot = summarize(data)
-    for style in ["ZIP markers", "Concentration heatmap"]:
-        figure = map_chart(snapshot, style)
-        assert len(figure.data[0].lat) == 16
+    assert len(map_chart(snapshot).data[0].lat) == 16
+    snapshot.loc[snapshot.zip == "02108", ["value", "latitude", "longitude"]] = [-4, None, None]
+    heatmap = map_chart(snapshot, "ZIP area heatmap").data[0]
+    assert heatmap.type == "choroplethmap"
+    assert set(heatmap.locations) == set(snapshot.zip)
+    assert {f["id"] for f in heatmap.geojson["features"]} == set(snapshot.zip)
+    assert dict(zip(heatmap.locations, heatmap.z))["02108"] == -4
+    assert heatmap.marker.line.width > 0
+    partial = snapshot.iloc[:2].copy()
+    partial.iloc[0, partial.columns.get_loc("zip")] = "99999"
+    matched = map_chart(partial, "ZIP area heatmap").data[0]
+    assert list(matched.locations) == [partial.zip.iloc[1]]
+    assert len(matched.geojson["features"]) == 1

@@ -16,7 +16,7 @@ def test_demo_dashboard_and_filters():
     next(widget for widget in app.multiselect if widget.label.startswith("ZIP codes")).set_value(["80202"]).run()
     assert not app.exception
     assert app.metric[0].value == "1"
-    app.radio[0].set_value("Concentration heatmap").run()
+    app.radio[0].set_value("ZIP area heatmap").run()
     assert not app.exception
     next(widget for widget in app.selectbox if widget.label == "Time interval").set_value("year").run()
     assert not app.exception
@@ -57,3 +57,34 @@ def test_map_summary_uses_timeline_bin():
     assert app.metric[1].value == f"{expected:,.0f}"
     assert not app.exception
 
+
+
+
+@pytest.fixture(autouse=True)
+def isolated_views(monkeypatch, tmp_path):
+    monkeypatch.setenv("ZIPTREND_HOME", str(tmp_path))
+
+
+def test_saved_view_restores_across_sessions():
+    from datetime import date, datetime
+
+    path = str(Path(__file__).parents[1] / "src/ziptrend/app.py")
+    app = AppTest.from_file(path, default_timeout=30).run()
+    app.multiselect(key="states_demo").set_value(["MA", "CO"]).run()
+    app.checkbox(key="limited_demo").check().run()
+    next(w for w in app.select_slider if w.label == "Date range").set_value(
+        (date(2023, 3, 1), date(2024, 5, 1))).run()
+    next(w for w in app.select_slider if w.label == "Map timeline").set_value(datetime(2023, 7, 1)).run()
+    app.radio(key="style_demo").set_value("ZIP area heatmap").run()
+    app.multiselect(key="inspect_demo").set_value(["02108"]).run()
+    next(w for w in app.button if w.label == "Save view").click().run()
+    assert not app.exception
+    fresh = AppTest.from_file(path, default_timeout=30).run()
+    assert fresh.selectbox(key="preset_demo").value == "CO + MA"
+    next(w for w in fresh.button if w.label == "Load view").click().run()
+    assert not fresh.exception
+    assert fresh.multiselect(key="states_demo").value == ["MA", "CO"]
+    assert fresh.multiselect(key="inspect_demo").value == ["02108"]
+    assert fresh.radio(key="style_demo").value == "ZIP area heatmap"
+    assert next(w for w in fresh.select_slider if w.label == "Map timeline").value == datetime(2023, 7, 1)
+    assert next(w for w in fresh.select_slider if w.label == "Date range").value == (date(2023, 3, 1), date(2024, 5, 1))
